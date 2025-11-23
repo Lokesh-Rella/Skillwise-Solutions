@@ -1,0 +1,18 @@
+{
+  "name": "inventory-management-backend",
+  "version": "1.0.0",
+  "description": "Node.js/Express backend for Product Inventory",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "csv-parser": "^3.2.0",
+    "dotenv": "^16.6.1",
+    "express": "^4.21.2",
+    "express-validator": "^7.3.1",
+    "multer": "^2.0.2",
+    "sqlite3": "^5.1.7"
+  }
+}
