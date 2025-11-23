@@ -1,11 +1,11 @@
-const express = require('express');
-const Database = require('better-sqlite3');
-const cors = require('cors');
-const { body, validationResult } = require('express-validator');
-const multer = require('multer');
-const csv = require('csv-parser');
-const fs = require('fs');
-require('dotenv').config();
+const express = require("express");
+const sqlite3 = require("sqlite3").verbose();
+const cors = require("cors");
+const { body, validationResult } = require("express-validator");
+const multer = require("multer");
+const csv = require("csv-parser");
+const fs = require("fs");
+require("dotenv").config();
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -13,13 +13,14 @@ const PORT = process.env.PORT || 5000;
 app.use(cors());
 app.use(express.json());
 
-const upload = multer({ dest: 'uploads/' });
+// File uploads
+const upload = multer({ dest: "uploads/" });
 
-// --- Database Setup ---
-const db = new Database('./inventory.db');
+// ------------------- Database Init -------------------
+const db = new sqlite3.Database("./inventory.db");
 
-// Product Table
-db.prepare(`
+// Create Products Table
+db.run(`
 CREATE TABLE IF NOT EXISTS products (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT UNIQUE NOT NULL,
@@ -29,10 +30,10 @@ CREATE TABLE IF NOT EXISTS products (
   stock INTEGER NOT NULL,
   status TEXT
 )
-`).run();
+`);
 
-// Inventory History
-db.prepare(`
+// Create Inventory History Table
+db.run(`
 CREATE TABLE IF NOT EXISTS inventory_history (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   product_id INTEGER,
@@ -41,80 +42,82 @@ CREATE TABLE IF NOT EXISTS inventory_history (
   change_date TEXT,
   user_info TEXT
 )
-`).run();
+`);
 
-// Insert sample data on first run
-const count = db.prepare(`SELECT COUNT(*) AS total FROM products`).get().total;
-if (count === 0) {
-  const insert = db.prepare(`
-    INSERT INTO products (name, unit, category, brand, stock, status)
-    VALUES (?, ?, ?, ?, ?, ?)
-  `);
+// Insert sample data only once
+db.get(`SELECT COUNT(*) AS total FROM products`, (err, row) => {
+  if (row.total === 0) {
+    const sql = `
+      INSERT INTO products (name, unit, category, brand, stock, status)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `;
+    db.run(sql, ["Laptop Pro X", "pcs", "Electronics", "TechCorp", 50, "In Stock"]);
+    db.run(sql, ["Office Chair Max", "pcs", "Furniture", "ErgoHome", 0, "Out of Stock"]);
+    db.run(sql, ["Wireless Mouse", "pcs", "Electronics", "GadgetCo", 120, "In Stock"]);
+  }
+});
 
-  insert.run('Laptop Pro X', 'pcs', 'Electronics', 'TechCorp', 50, 'In Stock');
-  insert.run('Office Chair Max', 'pcs', 'Furniture', 'ErgoHome', 0, 'Out of Stock');
-  insert.run('Wireless Mouse', 'pcs', 'Electronics', 'GadgetCo', 120, 'In Stock');
-}
+// ------------------- ROUTES -------------------
 
-// ---------------------- API ROUTES ----------------------
-
-// GET All products
-app.get('/api/products', (req, res) => {
-  const searchName = req.query.name || '';
-  const category = req.query.category || '';
+// Get All Products
+app.get("/api/products", (req, res) => {
+  const name = req.query.name || "";
+  const category = req.query.category || "";
 
   let sql = `SELECT * FROM products WHERE 1=1`;
   const params = [];
 
-  if (searchName) {
+  if (name) {
     sql += ` AND name LIKE ?`;
-    params.push(`%${searchName}%`);
+    params.push(`%${name}%`);
   }
+
   if (category) {
     sql += ` AND category = ?`;
     params.push(category);
   }
 
-  const rows = db.prepare(sql).all(...params);
-  res.json(rows);
+  db.all(sql, params, (err, rows) => {
+    if (err) return res.status(500).json({ error: err.message });
+    res.json(rows);
+  });
 });
 
-// Add New Product
+// Add Product
 app.post(
-  '/api/products',
-  [body('name').notEmpty(), body('stock').isInt({ min: 0 })],
+  "/api/products",
+  [body("name").notEmpty(), body("stock").isInt({ min: 0 })],
   (req, res) => {
     const errors = validationResult(req);
     if (!errors.isEmpty()) return res.status(400).json({ errors: errors.array() });
 
     const { name, unit, category, brand, stock } = req.body;
-    const status = stock > 0 ? 'In Stock' : 'Out of Stock';
+    const status = stock > 0 ? "In Stock" : "Out of Stock";
 
-    try {
-      const stmt = db.prepare(`
-        INSERT INTO products (name, unit, category, brand, stock, status)
-        VALUES (?, ?, ?, ?, ?, ?)
-      `);
+    const sql = `
+      INSERT INTO products (name, unit, category, brand, stock, status)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `;
 
-      const result = stmt.run(name, unit, category, brand, stock, status);
-      const newProduct = db
-        .prepare(`SELECT * FROM products WHERE id = ?`)
-        .get(result.lastInsertRowid);
+    db.run(sql, [name, unit, category, brand, stock, status], function (err) {
+      if (err) {
+        if (err.message.includes("UNIQUE"))
+          return res.status(400).json({ message: "Product name must be unique" });
 
-      res.status(201).json(newProduct);
-    } catch (e) {
-      if (e.message.includes('UNIQUE')) {
-        return res.status(400).json({ message: 'Product name must be unique' });
+        return res.status(500).json({ error: err.message });
       }
-      res.status(500).json({ error: e.message });
-    }
+
+      db.get(`SELECT * FROM products WHERE id = ?`, [this.lastID], (err, row) => {
+        res.status(201).json(row);
+      });
+    });
   }
 );
 
-// Update Product + History
+// Update Product
 app.put(
-  '/api/products/:id',
-  [body('name').notEmpty(), body('stock').isInt({ min: 0 })],
+  "/api/products/:id",
+  [body("name").notEmpty(), body("stock").isInt({ min: 0 })],
   (req, res) => {
     const errors = validationResult(req);
     if (!errors.isEmpty()) return res.status(400).json({ errors: errors.array() });
@@ -122,134 +125,140 @@ app.put(
     const { id } = req.params;
     const { name, unit, category, brand, stock } = req.body;
 
-    const existing = db.prepare(`SELECT stock FROM products WHERE id = ?`).get(id);
-    if (!existing) return res.status(404).json({ message: 'Product not found' });
+    db.get(`SELECT stock FROM products WHERE id = ?`, [id], (err, oldRow) => {
+      if (!oldRow) return res.status(404).json({ message: "Product not found" });
 
-    const oldStock = existing.stock;
-    const status = stock === 0 ? 'Out of Stock' : 'In Stock';
+      const status = stock > 0 ? "In Stock" : "Out of Stock";
 
-    try {
-      db.prepare(
-        `
+      const sql = `
         UPDATE products
-        SET name = ?, unit = ?, category = ?, brand = ?, stock = ?, status = ?
-        WHERE id = ?
-      `
-      ).run(name, unit, category, brand, stock, status, id);
+        SET name=?, unit=?, category=?, brand=?, stock=?, status=?
+        WHERE id=?
+      `;
 
-      if (oldStock !== stock) {
-        db.prepare(
-          `
-          INSERT INTO inventory_history (product_id, old_quantity, new_quantity, change_date, user_info)
-          VALUES (?, ?, ?, ?, ?)
-        `
-        ).run(id, oldStock, stock, new Date().toISOString(), 'Admin/API');
-      }
+      db.run(
+        sql,
+        [name, unit, category, brand, stock, status, id],
+        function (err) {
+          if (err) {
+            if (err.message.includes("UNIQUE"))
+              return res.status(400).json({ message: "Product name must be unique" });
 
-      const updatedProduct = db.prepare(`SELECT * FROM products WHERE id = ?`).get(id);
-      res.json(updatedProduct);
-    } catch (e) {
-      if (e.message.includes('UNIQUE')) {
-        return res.status(400).json({ message: 'Product name must be unique' });
-      }
-      res.status(500).json({ error: e.message });
-    }
+            return res.status(500).json({ error: err.message });
+          }
+
+          // Insert history if changed
+          if (oldRow.stock !== stock) {
+            db.run(
+              `
+              INSERT INTO inventory_history
+              (product_id, old_quantity, new_quantity, change_date, user_info)
+              VALUES (?, ?, ?, ?, ?)
+              `,
+              [id, oldRow.stock, stock, new Date().toISOString(), "Admin/API"]
+            );
+          }
+
+          db.get(`SELECT * FROM products WHERE id = ?`, [id], (err, row) => {
+            res.json(row);
+          });
+        }
+      );
+    });
   }
 );
 
 // Delete Product
-app.delete('/api/products/:id', (req, res) => {
-  const result = db.prepare(`DELETE FROM products WHERE id = ?`).run(req.params.id);
+app.delete("/api/products/:id", (req, res) => {
+  db.run(`DELETE FROM products WHERE id = ?`, [req.params.id], function (err) {
+    if (this.changes === 0)
+      return res.status(404).json({ message: "Product not found" });
 
-  if (result.changes === 0) return res.status(404).json({ message: 'Product not found' });
-
-  res.status(204).send();
+    res.status(204).send();
+  });
 });
 
-// Get Product History
-app.get('/api/products/:id/history', (req, res) => {
-  const logs = db
-    .prepare(
-      `
-      SELECT * FROM inventory_history
-      WHERE product_id = ?
-      ORDER BY change_date DESC
+// Product History
+app.get("/api/products/:id/history", (req, res) => {
+  db.all(
     `
-    )
-    .all(req.params.id);
-
-  res.json(logs);
+    SELECT * FROM inventory_history
+    WHERE product_id = ?
+    ORDER BY change_date DESC
+    `,
+    [req.params.id],
+    (err, rows) => {
+      res.json(rows);
+    }
+  );
 });
 
 // CSV Import
-app.post('/api/products/import', upload.single('csvFile'), (req, res) => {
-  if (!req.file) return res.status(400).json({ message: 'No file uploaded.' });
+app.post("/api/products/import", upload.single("csvFile"), (req, res) => {
+  if (!req.file) return res.status(400).json({ message: "No file uploaded." });
 
   const filePath = req.file.path;
   const rows = [];
 
   fs.createReadStream(filePath)
     .pipe(csv())
-    .on('data', data => rows.push(data))
-    .on('end', () => {
-      let added = 0,
-        skipped = 0;
+    .on("data", data => rows.push(data))
+    .on("end", () => {
+      let added = 0;
+      let skipped = 0;
 
-      const insert = db.prepare(`
-        INSERT INTO products (name, unit, category, brand, stock, status)
-        VALUES (?, ?, ?, ?, ?, ?)
-      `);
-
-      rows.forEach(row => {
-        const { name, unit, category, brand, stock } = row;
+      rows.forEach(({ name, unit, category, brand, stock }) => {
         if (!name || stock === undefined) return skipped++;
 
-        const exists = db
-          .prepare(`SELECT id FROM products WHERE name = ? COLLATE NOCASE`)
-          .get(name);
-        if (exists) return skipped++;
+        db.get(`SELECT id FROM products WHERE name = ?`, [name], (err, exists) => {
+          if (exists) return skipped++;
 
-        const status = Number(stock) > 0 ? 'In Stock' : 'Out of Stock';
+          const status = Number(stock) > 0 ? "In Stock" : "Out of Stock";
 
-        try {
-          insert.run(name, unit, category, brand, Number(stock), status);
-          added++;
-        } catch {
-          skipped++;
-        }
+          db.run(
+            `
+            INSERT INTO products (name, unit, category, brand, stock, status)
+            VALUES (?, ?, ?, ?, ?, ?)
+            `,
+            [name, unit, category, brand, Number(stock), status],
+            err => {
+              if (err) skipped++;
+              else added++;
+            }
+          );
+        });
       });
 
       fs.unlinkSync(filePath);
-      res.json({ message: 'CSV import completed', added, skipped });
+      res.json({ message: "CSV import completed", added, skipped });
     });
 });
 
 // CSV Export
-app.get('/api/products/export', (req, res) => {
-  const products = db
-    .prepare(
-      `
-      SELECT name, unit, category, brand, stock, status FROM products
-    `
-    )
-    .all();
+app.get("/api/products/export", (req, res) => {
+  db.all(`SELECT name, unit, category, brand, stock, status FROM products`, (err, rows) => {
+    if (rows.length === 0)
+      return res.status(404).json({ message: "No products to export" });
 
-  if (products.length === 0)
-    return res.status(404).json({ message: 'No products to export' });
+    const fields = ["name", "unit", "category", "brand", "stock", "status"];
+    let csvContent = fields.join(",") + "\n";
 
-  const fields = ['name', 'unit', 'category', 'brand', 'stock', 'status'];
-  let csvContent = fields.join(',') + '\n';
+    rows.forEach(row => {
+      csvContent += fields
+        .map(field => (row[field] ?? "").toString().replace(/,/g, " "))
+        .join(",") + "\n";
+    });
 
-  products.forEach(p => {
-    csvContent += fields.map(f => (p[f] ?? '').toString().replace(/,/g, ' ')).join(',') + '\n';
+    res.setHeader("Content-Type", "text/csv");
+    res.setHeader(
+      "Content-Disposition",
+      'attachment; filename="products_export.csv"'
+    );
+    res.send(csvContent);
   });
-
-  res.setHeader('Content-Type', 'text/csv');
-  res.setHeader('Content-Disposition', 'attachment; filename="products_export.csv"');
-  res.send(csvContent);
 });
 
 // Start Server
 app.listen(PORT, () => {
-  console.log(`Server running on http://localhost:${PORT}`);
+  console.log(`Server running on ${PORT}`);
 });
